@@ -35,6 +35,13 @@ public interface OrderRepository extends JpaRepository<Order, Long> {
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT o FROM Order o WHERE o.id = :orderId")
     Optional<Order> findByIdForUpdate(@Param("orderId") Long orderId);
+
+    List<Order>
+    findTop100ByStatusAndPaymentStatusAndPaymentExpiresAtBeforeOrderByPaymentExpiresAtAsc(
+            OrderStatus status,
+            PaymentStatus paymentStatus,
+            LocalDateTime currentTime
+    );
 }
 
 //Why these methods matter

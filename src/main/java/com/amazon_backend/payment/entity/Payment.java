@@ -66,6 +66,13 @@ public class Payment {
     @Column(length = 100)
     private String initializationLeaseToken;
 
+    // When the next Paystack verification should happen.
+    @Column
+    private LocalDateTime nextVerificationAt;
+
+    // Number of automatic verification attempts.
+    @Column(nullable = false)
+    private int verificationAttempts = 0;
 
 
     public Long getPaymentId() {
@@ -174,4 +181,20 @@ public class Payment {
     //Access Code = Checkout session identifier.
     //Reference = Transaction identifier used to verify payment.
 
+
+    public LocalDateTime getNextVerificationAt() {
+        return nextVerificationAt;
+    }
+
+    public void setNextVerificationAt(LocalDateTime nextVerificationAt) {
+        this.nextVerificationAt = nextVerificationAt;
+    }
+
+    public int getVerificationAttempts() {
+        return verificationAttempts;
+    }
+
+    public void setVerificationAttempts(int verificationAttempts) {
+        this.verificationAttempts = verificationAttempts;
+    }
 }

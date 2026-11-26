@@ -43,9 +43,7 @@ public class PaymentPreparationService {
     }
 
 
-    // =========================================================
     // 1. PREPARE PAYMENT
-    // =========================================================
 
     @Transactional
     public PaymentPreparationResult preparePayment(
@@ -279,6 +277,9 @@ public class PaymentPreparationService {
 
         newPayment.setUpdatedAt(now);
 
+        newPayment.setNextVerificationAt(now.plusMinutes(1));
+        newPayment.setVerificationAttempts(0);
+
         // Acquire initialization lease.
         String leaseToken = UUID.randomUUID().toString();
 
@@ -401,9 +402,8 @@ public class PaymentPreparationService {
     }
 
 
-    // =========================================================
+
     // 3. CONFIRM SUCCESSFUL PAYMENT
-    // =========================================================
 
     @Transactional
     public void confirmSuccessfulPayment(
@@ -830,4 +830,39 @@ public class PaymentPreparationService {
         );
     }
 
+
+    @Transactional
+    public void scheduleNextVerification(String reference) {
+
+        Payment payment = paymentRepository
+                .findByReferenceForUpdate(reference)
+                .orElseThrow(() ->
+                        new RuntimeException("Payment not found")
+                );
+
+        // Do not schedule completed payments.
+        if (payment.getStatus() != PaymentStatus.PENDING) {
+            return;
+        }
+
+        int attempts = payment.getVerificationAttempts() + 1;
+
+        // Exponential-style retry intervals, capped at 60 minutes.
+        long[] retryIntervals = {1, 5, 15, 30, 60};
+
+        int index = Math.min(
+                attempts - 1,
+                retryIntervals.length - 1
+        );
+
+        payment.setVerificationAttempts(attempts);
+
+        payment.setNextVerificationAt(
+                LocalDateTime.now().plusMinutes(retryIntervals[index])
+        );
+
+        payment.setUpdatedAt(LocalDateTime.now());
+
+        paymentRepository.save(payment);
+    }
 }
