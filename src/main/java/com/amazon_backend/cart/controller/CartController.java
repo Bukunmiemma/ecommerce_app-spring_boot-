@@ -32,8 +32,8 @@ public class CartController {
       ){
         String email = authentication.getName();
           return ResponseEntity.ok(cartService.addToCart(email, request));
-
       }
+
       //Update cart item quantity
       @PutMapping("/items/{itemId}")
       public ResponseEntity<CartResponse> updateCartItem(

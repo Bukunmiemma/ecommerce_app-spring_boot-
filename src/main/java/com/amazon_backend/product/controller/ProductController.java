@@ -35,6 +35,8 @@ public class ProductController {
     //userDetails.getUsername(): retrieves the email associated with the authenticated user.
     // productService.createProduct(...): passes all three values to the service.
     // POST /api/products/store/1. The 1 represents the store ID.
+
+    //Create  product
     @PostMapping("/store/{storeId}")
     public ResponseEntity<ProductResponse> createProduct(
             @PathVariable Long storeId,

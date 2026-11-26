@@ -10,8 +10,8 @@ public record PaymentPreparationResult(
         BigDecimal amount,
         String authorizationUrl,
         String accessCode,
-                String initializationLeaseToken
-
+        String initializationLeaseToken
+            //It allows PaymentServiceImpl to pass the lease token back when saving Paystack's authorization details.
 ) {
 
 }

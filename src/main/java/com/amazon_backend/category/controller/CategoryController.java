@@ -24,6 +24,7 @@ public class CategoryController {
         return categoryService.createCategory(request);
     }
 
+    // get all categories
     @GetMapping
     public List<CategoryResponse> getAllCategories() {
         return categoryService.getAllCategories();

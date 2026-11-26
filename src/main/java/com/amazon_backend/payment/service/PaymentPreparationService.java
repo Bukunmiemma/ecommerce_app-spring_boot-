@@ -1,16 +1,23 @@
 package com.amazon_backend.payment.service;
+
 import com.amazon_backend.auth.entity.User;
 import com.amazon_backend.auth.repository.UserRepository;
+
 import com.amazon_backend.order.entity.Order;
 import com.amazon_backend.order.entity.OrderStatus;
-import com.amazon_backend.order.entity.PaymentStatus;
 import com.amazon_backend.order.repositories.OrderRepository;
 import com.amazon_backend.order.service.OrderInventoryService;
+
 import com.amazon_backend.payment.dto.PaymentPreparationResult;
 import com.amazon_backend.payment.entity.Payment;
+import com.amazon_backend.payment.entity.PaymentStatus;
 import com.amazon_backend.payment.repository.PaymentRepository;
+
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
+
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.UUID;
@@ -32,8 +39,13 @@ public class PaymentPreparationService {
         this.paymentRepository = paymentRepository;
         this.orderRepository = orderRepository;
         this.userRepository = userRepository;
-        this.orderInventoryService =orderInventoryService;
+        this.orderInventoryService = orderInventoryService;
     }
+
+
+    // =========================================================
+    // 1. PREPARE PAYMENT
+    // =========================================================
 
     @Transactional
     public PaymentPreparationResult preparePayment(
@@ -41,144 +53,266 @@ public class PaymentPreparationService {
             Long orderId
     ) {
 
-
-        // 1. Find authenticated user
+        // Find user.
         User user = userRepository.findByEmail(email)
                 .orElseThrow(() ->
-                        new RuntimeException("User not found"));
+                        new RuntimeException("User not found")
+                );
 
-        // 2. Lock the order before modifying payment information
+        // Always lock order first.
         Order order = orderRepository.findByIdForUpdate(orderId)
                 .orElseThrow(() ->
-                        new RuntimeException("Order not found"));
+                        new RuntimeException("Order not found")
+                );
 
-        // 3. Verify ownership
-        if (!order.getUser().getId().equals(user.getId())) {
+        // Verify ownership.
+        if (order.getUser() == null
+                || !order.getUser().getId().equals(user.getId())) {
+
             throw new RuntimeException(
                     "You are not authorized to pay for this order"
             );
         }
 
-        // 4. Check order status
+        // Only pending orders can receive payment.
         if (order.getStatus() != OrderStatus.PENDING) {
             throw new RuntimeException(
-                    "Order is not available for payment"
+                    "This order is no longer available for payment"
             );
         }
 
-        // 5. Check payment status on the order
-        if (order.getPaymentStatus() == PaymentStatus.PAID) {
+        // Only UNPAID and PENDING payment states are acceptable.
+        if (order.getPaymentStatus()
+                != com.amazon_backend.order.entity.PaymentStatus.UNPAID
+                && order.getPaymentStatus()
+                != com.amazon_backend.order.entity.PaymentStatus.PENDING) {
+
             throw new RuntimeException(
-                    "Order has already been paid for"
+                    "This order cannot accept another payment"
             );
         }
 
-        if (order.getPaymentStatus() == PaymentStatus.FAILED
-                || order.getPaymentStatus() == PaymentStatus.REFUNDED) {
-            throw new RuntimeException(
-                    "This order cannot be paid for"
-            );
-        }
+        LocalDateTime now = LocalDateTime.now();
 
-        // 6. Check payment expiration
+        // Check payment deadline.
         if (order.getPaymentExpiresAt() == null
-                || !order.getPaymentExpiresAt().isAfter(LocalDateTime.now())) {
+                || !order.getPaymentExpiresAt().isAfter(now)) {
+
             throw new RuntimeException(
                     "Payment window for this order has expired"
             );
         }
 
-        // 7. Get trusted amount from the database
+        // Validate order amount.
         BigDecimal amount = order.getTotalAmount();
 
-        if (amount == null || amount.compareTo(BigDecimal.ZERO) <= 0) {
-            throw new RuntimeException("Invalid order amount");
+        if (amount == null
+                || amount.compareTo(BigDecimal.ZERO) <= 0) {
+
+            throw new RuntimeException(
+                    "Invalid order payment amount"
+            );
         }
 
+        // Nigeria-first payment configuration.
         String currency = "NGN";
 
-        // 8. Check whether a payment already exists
-        Payment existingPayment = paymentRepository
+        // Lock existing payment, if available.
+        Payment payment = paymentRepository
                 .findByOrderIdForUpdate(order.getId())
                 .orElse(null);
 
-        if (existingPayment != null) {
 
-            if (existingPayment.getStatus() == com.amazon_backend.payment.entity.PaymentStatus.SUCCESS) {
+        // -----------------------------------------------------
+        // EXISTING PAYMENT
+        // -----------------------------------------------------
+
+        if (payment != null) {
+
+            // A successful payment cannot be reused.
+            if (payment.getStatus() == PaymentStatus.SUCCESS) {
                 throw new RuntimeException(
-                        "Order has already been paid for"
+                        "This order has already been paid for"
                 );
             }
 
-            if (existingPayment.getStatus() == com.amazon_backend.payment.entity.PaymentStatus.FAILED
-                    || existingPayment.getStatus() == com.amazon_backend.payment.entity.PaymentStatus.CANCELLED) {
+            // Failed or cancelled payment attempts cannot be reused.
+            if (payment.getStatus() == PaymentStatus.FAILED
+                    || payment.getStatus() == PaymentStatus.CANCELLED) {
+
                 throw new RuntimeException(
                         "This payment attempt cannot be reused"
                 );
             }
 
-            // Reuse the existing reference
-            order.setPaymentReference(existingPayment.getReference());
-            order.setPaymentStatus(PaymentStatus.PENDING);
+            if (payment.getStatus() != PaymentStatus.PENDING) {
+                throw new RuntimeException(
+                        "Payment is not in a valid initialization state"
+                );
+            }
 
-            return new PaymentPreparationResult(
-                    existingPayment.getPaymentId(),
-                    existingPayment.getReference(),
+            // Verify payment amount.
+            if (payment.getAmount() == null
+                    || payment.getAmount().compareTo(amount) != 0) {
+
+                throw new RuntimeException(
+                        "Payment amount does not match order amount"
+                );
+            }
+
+            // Verify currency.
+            if (payment.getCurrency() == null
+                    || !currency.equalsIgnoreCase(payment.getCurrency())) {
+
+                throw new RuntimeException(
+                        "Payment currency mismatch"
+                );
+            }
+
+            // Verify order and payment references.
+            if (order.getPaymentReference() == null
+                    || !order.getPaymentReference()
+                    .equals(payment.getReference())) {
+
+                throw new RuntimeException(
+                        "Order and payment reference mismatch"
+                );
+            }
+
+            /*
+             * If authorization details already exist,
+             * reuse the existing checkout session.
+             */
+            boolean authorizationExists =
+                    payment.getAuthorizationUrl() != null
+                            && !payment.getAuthorizationUrl().isBlank()
+                            && payment.getAccessCode() != null
+                            && !payment.getAccessCode().isBlank();
+
+            if (authorizationExists) {
+
+                return buildResult(
+                        payment,
+                        user.getEmail(),
+                        payment.getAuthorizationUrl(),
+                        payment.getAccessCode(),
+                        null
+                );
+            }
+
+            /*
+             * Check whether another request owns
+             * the initialization lease.
+             */
+
+            String existingToken =
+                    payment.getInitializationLeaseToken();
+
+            LocalDateTime leaseUntil =
+                    payment.getInitializationLeaseUntil();
+
+            boolean activeLease =
+                    existingToken != null
+                            && !existingToken.isBlank()
+                            && leaseUntil != null
+                            && leaseUntil.isAfter(now);
+
+            if (activeLease) {
+
+                throw new ResponseStatusException(
+                        HttpStatus.CONFLICT,
+                        "Payment initialization is already in progress. Please retry shortly."
+                );
+            }
+
+            /*
+             * Previous lease has expired or does not exist.
+             * Acquire a completely new lease.
+             */
+
+            String newLeaseToken = UUID.randomUUID().toString();
+
+            payment.setInitializationLeaseToken(newLeaseToken);
+
+            payment.setInitializationLeaseUntil(
+                    now.plusMinutes(2)
+            );
+
+            payment.setUpdatedAt(now);
+
+            paymentRepository.saveAndFlush(payment);
+
+            return buildResult(
+                    payment,
                     user.getEmail(),
-                    existingPayment.getCurrency(),
-                    existingPayment.getAmount(),
-                    existingPayment.getAuthorizationUrl(),
-                    existingPayment.getAccessCode(),
-                    existingPayment.getInitializationLeaseToken()
+                    null,
+                    null,
+                    newLeaseToken
             );
         }
 
-        // 9. Create a stable payment reference
+
+        // -----------------------------------------------------
+        // NEW PAYMENT
+        // -----------------------------------------------------
+
+        Payment newPayment = new Payment();
+
+        newPayment.setOrder(order);
+
         String reference =
                 "ORDER-" + order.getId() + "-" + UUID.randomUUID();
 
-        // 10. Create payment record
-        Payment payment = new Payment();
+        newPayment.setReference(reference);
 
-        payment.setOrder(order);
-        payment.setReference(reference);
-        payment.setIdempotencyKey(UUID.randomUUID().toString());
-        payment.setAmount(amount);
-        payment.setCurrency(currency);
-        payment.setStatus(
-                com.amazon_backend.payment.entity.PaymentStatus.PENDING
+        newPayment.setIdempotencyKey(
+                UUID.randomUUID().toString()
         );
 
-        LocalDateTime now = LocalDateTime.now();
+        newPayment.setAmount(amount);
 
-        payment.setCreatedAt(now);
-        payment.setUpdatedAt(now);
+        newPayment.setCurrency(currency);
 
-        // Generate initialization lease token
-        String initializationLeaseToken = UUID.randomUUID().toString();
+        newPayment.setStatus(PaymentStatus.PENDING);
 
-        payment.setInitializationLeaseToken(initializationLeaseToken);
-        payment.setInitializationLeaseUntil(now.plusMinutes(2));
+        newPayment.setCreatedAt(now);
 
-        paymentRepository.saveAndFlush(payment);
+        newPayment.setUpdatedAt(now);
 
-        // 11. Update the order
+        // Acquire initialization lease.
+        String leaseToken = UUID.randomUUID().toString();
+
+        newPayment.setInitializationLeaseToken(leaseToken);
+
+        newPayment.setInitializationLeaseUntil(
+                now.plusMinutes(2)
+        );
+
+        // Persist payment.
+        paymentRepository.saveAndFlush(newPayment);
+
+        // Update order.
         order.setPaymentReference(reference);
-        order.setPaymentStatus(PaymentStatus.PENDING);
 
+        order.setPaymentStatus(
+                com.amazon_backend.order.entity.PaymentStatus.PENDING
+        );
 
-        return new PaymentPreparationResult(
-                payment.getPaymentId(),
-                reference,
+        orderRepository.save(order);
+
+        return buildResult(
+                newPayment,
                 user.getEmail(),
-                currency,
-                amount,
                 null,
                 null,
-                initializationLeaseToken
-
+                leaseToken
         );
     }
+
+
+    // =========================================================
+    // 2. SAVE PAYSTACK AUTHORIZATION DETAILS
+    // =========================================================
 
     @Transactional
     public void saveAuthorizationDetails(
@@ -188,434 +322,512 @@ public class PaymentPreparationService {
             String accessCode
     ) {
 
+        if (reference == null || reference.isBlank()) {
+            throw new RuntimeException(
+                    "Payment reference is required"
+            );
+        }
+
+        if (leaseToken == null || leaseToken.isBlank()) {
+            throw new RuntimeException(
+                    "Initialization lease token is required"
+            );
+        }
+
+        if (authorizationUrl == null || authorizationUrl.isBlank()) {
+            throw new RuntimeException(
+                    "Paystack authorization URL is required"
+            );
+        }
+
+        if (accessCode == null || accessCode.isBlank()) {
+            throw new RuntimeException(
+                    "Paystack access code is required"
+            );
+        }
+
         Payment payment = paymentRepository
                 .findByReferenceForUpdate(reference)
                 .orElseThrow(() ->
-                        new RuntimeException("Payment not found"));
+                        new RuntimeException("Payment not found")
+                );
 
-        if (payment.getStatus()
-                != com.amazon_backend.payment.entity.PaymentStatus.PENDING) {
+        if (payment.getStatus() != PaymentStatus.PENDING) {
             throw new RuntimeException(
                     "Payment is no longer awaiting initialization"
             );
         }
-        if (leaseToken == null
-                || !leaseToken.equals(payment.getInitializationLeaseToken())) {
 
-            throw new RuntimeException(
-                    "Invalid or expired initialization lease"
+        // Validate lease ownership.
+        String currentToken =
+                payment.getInitializationLeaseToken();
+
+        if (currentToken == null
+                || !currentToken.equals(leaseToken)) {
+
+            throw new ResponseStatusException(
+                    HttpStatus.CONFLICT,
+                    "Payment initialization lease is no longer valid"
             );
         }
 
-        if (payment.getInitializationLeaseUntil() == null
-                || !payment.getInitializationLeaseUntil().isAfter(LocalDateTime.now())) {
+        // Validate lease expiration.
+        LocalDateTime now = LocalDateTime.now();
 
-            throw new RuntimeException(
+        LocalDateTime leaseUntil =
+                payment.getInitializationLeaseUntil();
+
+        if (leaseUntil == null || !leaseUntil.isAfter(now)) {
+
+            throw new ResponseStatusException(
+                    HttpStatus.CONFLICT,
                     "Payment initialization lease has expired"
             );
         }
 
+        // Save Paystack authorization details.
         payment.setAuthorizationUrl(authorizationUrl);
+
         payment.setAccessCode(accessCode);
 
-        // Clear initialization lease after successful initialization
+        payment.setUpdatedAt(now);
+
+        // Release lease.
         payment.setInitializationLeaseToken(null);
+
         payment.setInitializationLeaseUntil(null);
-        payment.setUpdatedAt(LocalDateTime.now());
 
         paymentRepository.save(payment);
-
-        //Notice that the method now checks:
-        //- Payment status.
-        //- Initialization token.
-        //- Lease expiration.
-        //After successfully saving the authorization details, it clears the lease.
-
-
     }
+
+
+    // =========================================================
+    // 3. CONFIRM SUCCESSFUL PAYMENT
+    // =========================================================
 
     @Transactional
     public void confirmSuccessfulPayment(
             String email,
             String reference,
-            Long amountInKobo,
+            long amountInKobo,
             String currency,
             String customerEmail
     ) {
-        if (reference == null || reference.isBlank()) {
-            throw new IllegalArgumentException("Payment reference is required");
-        }
-        // 1. Find the payment
-        Payment existingPayment = paymentRepository
+
+        Payment initialPayment = paymentRepository
                 .findByReference(reference)
                 .orElseThrow(() ->
-                        new RuntimeException("Payment not found"));
+                        new RuntimeException("Payment not found")
+                );
 
-        Long orderId = existingPayment.getOrder().getId();
+        Long orderId = initialPayment.getOrder().getId();
 
-        // 2. Lock the order first
+        // Lock order first.
         Order order = orderRepository.findByIdForUpdate(orderId)
                 .orElseThrow(() ->
-                        new RuntimeException("Order not found"));
+                        new RuntimeException("Order not found")
+                );
 
-        // 3. Lock the payment
+        // Lock payment second.
         Payment payment = paymentRepository
                 .findByReferenceForUpdate(reference)
                 .orElseThrow(() ->
-                        new RuntimeException("Payment not found"));
+                        new RuntimeException("Payment not found")
+                );
 
-        // 4. Validate the amount in kobo
-        long expectedAmountInKobo = payment.getAmount()
-                .multiply(BigDecimal.valueOf(100))
-                .longValueExact();
+        validatePaymentDetails(
+                order,
+                payment,
+                email,
+                reference,
+                amountInKobo,
+                currency,
+                customerEmail
+        );
 
-        if (amountInKobo == null || amountInKobo != expectedAmountInKobo) {
-            throw new RuntimeException("Payment amount mismatch");
-        }
+        // Duplicate successful confirmation.
+        if (payment.getStatus() == PaymentStatus.SUCCESS) {
 
-        // 5. Verify ownership
-        if (!order.getUser().getEmail().equalsIgnoreCase(email)) {
-            throw new RuntimeException(
-                    "You are not authorized to verify this payment");
-        }
+            if (order.getStatus() == OrderStatus.CONFIRMED
+                    && order.getPaymentStatus()
+                    == com.amazon_backend.order.entity.PaymentStatus.PAID) {
 
-        // 6. Verify Paystack transaction details
-        if (!reference.equals(payment.getReference())) {
-            throw new RuntimeException("Payment reference mismatch");
-        }
-
-
-//This prevents a NullPointerException if Paystack returns missing currency information.
-        if (currency == null
-                || payment.getCurrency() == null
-                || !payment.getCurrency().equalsIgnoreCase(currency)) {
-
-            throw new RuntimeException("Payment currency mismatch");
-        }
-
-        if (customerEmail == null
-                || !order.getUser().getEmail()
-                .equalsIgnoreCase(customerEmail)) {
-
-            throw new RuntimeException("Customer email mismatch");
-        }
-
-        // 7. Handle repeated verification safely
-        if (payment.getStatus()
-                == com.amazon_backend.payment.entity.PaymentStatus.SUCCESS) {
-
-            if (order.getPaymentStatus() == PaymentStatus.PAID) {
                 return;
             }
 
-            throw new IllegalStateException(
-                    "Payment and order statuses are inconsistent");
+            throw new RuntimeException(
+                    "Payment is successful but order state is inconsistent"
+            );
         }
 
-        // 8. Only pending payments can become successful
-        if (payment.getStatus()
-                != com.amazon_backend.payment.entity.PaymentStatus.PENDING) {
-
+        if (payment.getStatus() != PaymentStatus.PENDING) {
             throw new RuntimeException(
-                    "Payment is not awaiting verification");
+                    "Payment is not in a confirmable state"
+            );
         }
 
         if (order.getStatus() != OrderStatus.PENDING
-                || order.getPaymentStatus() != PaymentStatus.PENDING
-                || !reference.equals(order.getPaymentReference())) {
+                || order.getPaymentStatus()
+                != com.amazon_backend.order.entity.PaymentStatus.PENDING) {
 
             throw new RuntimeException(
-                    "Order is not in a valid state for payment confirmation");
+                    "Order is no longer awaiting payment"
+            );
         }
 
-        // 9. Confirm payment
-        payment.setStatus(
-                com.amazon_backend.payment.entity.PaymentStatus.SUCCESS);
+        if (!reference.equals(order.getPaymentReference())) {
+            throw new RuntimeException(
+                    "Order payment reference mismatch"
+            );
+        }
+
+        // Confirm payment.
+        payment.setStatus(PaymentStatus.SUCCESS);
 
         payment.setUpdatedAt(LocalDateTime.now());
 
-        order.setPaymentStatus(PaymentStatus.PAID);
+        // Confirm order.
+        order.setPaymentStatus(
+                com.amazon_backend.order.entity.PaymentStatus.PAID
+        );
+
         order.setStatus(OrderStatus.CONFIRMED);
+
+        // Release any remaining initialization lease.
+        clearInitializationLease(payment);
 
         paymentRepository.save(payment);
 
-        //What this method protects
-        //- A customer cannot verify another customer's payment.
-        //- A different amount cannot be accepted.
-        //- A different currency cannot be accepted.
-        //- A different customer email cannot be accepted.
-        //- A payment cannot be confirmed twice and processed twice.
-        //- Stock is not restored after successful payment.
-        //It also locks the order before the payment, maintaining the locking order used by your payment preparation flow.
+        orderRepository.save(order);
     }
+
+
+    // =========================================================
+    // 4. CONFIRM FAILED PAYMENT
+    // =========================================================
 
     @Transactional
     public void confirmFailedPayment(
             String email,
             String reference,
-            Long amountInKobo,
+            long amountInKobo,
             String currency,
             String customerEmail
     ) {
 
-        if (reference == null || reference.isBlank()) {
-            throw new IllegalArgumentException(
-                    "Payment reference is required"
-            );
-        }
-
-        // 1. Find payment
-        Payment existingPayment = paymentRepository
+        Payment initialPayment = paymentRepository
                 .findByReference(reference)
                 .orElseThrow(() ->
-                        new RuntimeException("Payment not found"));
+                        new RuntimeException("Payment not found")
+                );
 
-        Long orderId = existingPayment.getOrder().getId();
+        Long orderId = initialPayment.getOrder().getId();
 
-        // 2. Lock order first
         Order order = orderRepository.findByIdForUpdate(orderId)
                 .orElseThrow(() ->
-                        new RuntimeException("Order not found"));
+                        new RuntimeException("Order not found")
+                );
 
-        // 3. Lock payment
         Payment payment = paymentRepository
                 .findByReferenceForUpdate(reference)
                 .orElseThrow(() ->
-                        new RuntimeException("Payment not found"));
+                        new RuntimeException("Payment not found")
+                );
 
-        // 4. Validate amount
-        long expectedAmountInKobo = payment.getAmount()
-                .multiply(BigDecimal.valueOf(100))
-                .longValueExact();
+        validatePaymentDetails(
+                order,
+                payment,
+                email,
+                reference,
+                amountInKobo,
+                currency,
+                customerEmail
+        );
 
-        if (amountInKobo == null
-                || amountInKobo != expectedAmountInKobo) {
-
-            throw new RuntimeException("Payment amount mismatch");
-        }
-
-        // 5. Verify ownership
-        if (!order.getUser().getEmail().equalsIgnoreCase(email)) {
-            throw new RuntimeException(
-                    "You are not authorized to verify this payment");
-        }
-
-        // 6. Verify reference
-        if (!reference.equals(payment.getReference())
-                || !reference.equals(order.getPaymentReference())) {
-
-            throw new RuntimeException("Payment reference mismatch");
-        }
-
-        // 7. Verify currency
-        if (currency == null
-                || payment.getCurrency() == null
-                || !payment.getCurrency().equalsIgnoreCase(currency)) {
-
-            throw new RuntimeException("Payment currency mismatch");
-        }
-
-        // 8. Verify customer email
-        if (customerEmail == null
-                || !order.getUser().getEmail()
-                .equalsIgnoreCase(customerEmail)) {
-
-            throw new RuntimeException("Customer email mismatch");
-        }
-
-        // 9. Prevent duplicate failed-payment processing
-        if (payment.getStatus()
-                == com.amazon_backend.payment.entity.PaymentStatus.FAILED) {
+        // Duplicate failure confirmation.
+        if (payment.getStatus() == PaymentStatus.FAILED) {
 
             if (order.getStatus() == OrderStatus.CANCELLED
-                    && order.getPaymentStatus() == PaymentStatus.FAILED) {
+                    && order.getPaymentStatus()
+                    == com.amazon_backend.order.entity.PaymentStatus.FAILED) {
 
                 return;
             }
 
-            throw new IllegalStateException(
-                    "Payment and order statuses are inconsistent");
+            throw new RuntimeException(
+                    "Failed payment has an inconsistent order state"
+            );
         }
 
-        // 10. Only pending payments can fail
-        if (payment.getStatus()
-                != com.amazon_backend.payment.entity.PaymentStatus.PENDING) {
-
+        if (payment.getStatus() != PaymentStatus.PENDING) {
             throw new RuntimeException(
-                    "Payment is not awaiting verification");
+                    "Payment cannot be marked as failed"
+            );
         }
 
         if (order.getStatus() != OrderStatus.PENDING
-                || order.getPaymentStatus() != PaymentStatus.PENDING) {
+                || order.getPaymentStatus()
+                != com.amazon_backend.order.entity.PaymentStatus.PENDING) {
 
             throw new RuntimeException(
-                    "Order is not in a valid state for failed payment");
+                    "Order is no longer awaiting payment"
+            );
         }
 
-        // 11. Restore reserved stock
-        orderInventoryService.restoreReservedStock(
-                order.getId(),
+        if (!reference.equals(order.getPaymentReference())) {
+            throw new RuntimeException(
+                    "Order payment reference mismatch"
+            );
+        }
+
+        // Restore reserved inventory.
+        boolean restored = orderInventoryService.restoreReservedStock(
+                orderId,
                 reference,
-                PaymentStatus.FAILED
-
+                com.amazon_backend.order.entity.PaymentStatus.FAILED
         );
 
-        // 12. Mark payment as failed
-        payment.setStatus(
-                com.amazon_backend.payment.entity.PaymentStatus.FAILED
-        );
+        if (!restored) {
+            throw new RuntimeException(
+                    "Unable to restore inventory for failed payment"
+            );
+        }
+
+        payment.setStatus(PaymentStatus.FAILED);
 
         payment.setUpdatedAt(LocalDateTime.now());
+
+        clearInitializationLease(payment);
 
         paymentRepository.save(payment);
     }
 
+
+    // =========================================================
+    // 5. CONFIRM EXPIRED PAYMENT
+    // =========================================================
 
     @Transactional
     public void confirmExpiredPayment(
             String email,
             String reference,
-            Long amountInKobo,
+            long amountInKobo,
             String currency,
             String customerEmail
     ) {
 
-        if (reference == null || reference.isBlank()) {
-            throw new IllegalArgumentException(
-                    "Payment reference is required");
-        }
-
-        Payment existingPayment = paymentRepository
+        Payment initialPayment = paymentRepository
                 .findByReference(reference)
                 .orElseThrow(() ->
-                        new RuntimeException("Payment not found"));
+                        new RuntimeException("Payment not found")
+                );
 
-        Long orderId = existingPayment.getOrder().getId();
+        Long orderId = initialPayment.getOrder().getId();
 
-        // Always lock order before payment.
         Order order = orderRepository.findByIdForUpdate(orderId)
                 .orElseThrow(() ->
-                        new RuntimeException("Order not found"));
+                        new RuntimeException("Order not found")
+                );
 
         Payment payment = paymentRepository
                 .findByReferenceForUpdate(reference)
                 .orElseThrow(() ->
-                        new RuntimeException("Payment not found"));
+                        new RuntimeException("Payment not found")
+                );
 
-        // Validate amount.
-        long expectedAmount = payment.getAmount()
-                .multiply(BigDecimal.valueOf(100))
-                .longValueExact();
+        validatePaymentDetails(
+                order,
+                payment,
+                email,
+                reference,
+                amountInKobo,
+                currency,
+                customerEmail
+        );
 
-        if (amountInKobo == null || amountInKobo != expectedAmount) {
-            throw new RuntimeException("Payment amount mismatch");
-        }
-
-        // Validate ownership.
-        if (!order.getUser().getEmail().equalsIgnoreCase(email)) {
-            throw new RuntimeException("Unauthorized payment verification");
-        }
-
-        // Validate reference.
-        if (!reference.equals(payment.getReference())
-                || !reference.equals(order.getPaymentReference())) {
-            throw new RuntimeException("Payment reference mismatch");
-        }
-
-        // Validate currency.
-        if (currency == null
-                || !payment.getCurrency().equalsIgnoreCase(currency)) {
-            throw new RuntimeException("Payment currency mismatch");
-        }
-
-        // Validate customer.
-        if (customerEmail == null
-                || !order.getUser().getEmail()
-                .equalsIgnoreCase(customerEmail)) {
-            throw new RuntimeException("Customer email mismatch");
-        }
-
-        // Handle duplicate expiration.
-        if (payment.getStatus()
-                == com.amazon_backend.payment.entity.PaymentStatus.FAILED) {
+        // Duplicate expiration confirmation.
+        if (payment.getStatus() == PaymentStatus.FAILED) {
 
             if (order.getStatus() == OrderStatus.CANCELLED
-                    && order.getPaymentStatus() == PaymentStatus.EXPIRED) {
+                    && order.getPaymentStatus()
+                    == com.amazon_backend.order.entity.PaymentStatus.EXPIRED) {
+
                 return;
             }
 
-            throw new IllegalStateException(
-                    "Payment and order statuses are inconsistent");
+            throw new RuntimeException(
+                    "Expired payment has an inconsistent order state"
+            );
         }
 
-        // Only pending payments can expire.
-        if (payment.getStatus()
-                != com.amazon_backend.payment.entity.PaymentStatus.PENDING) {
-            throw new IllegalStateException(
-                    "Payment is not awaiting expiration");
+        if (payment.getStatus() != PaymentStatus.PENDING) {
+            throw new RuntimeException(
+                    "Payment cannot be marked as expired"
+            );
         }
 
         if (order.getStatus() != OrderStatus.PENDING
-                || order.getPaymentStatus() != PaymentStatus.PENDING) {
-            throw new IllegalStateException(
-                    "Order is not in a valid state for expiration");
+                || order.getPaymentStatus()
+                != com.amazon_backend.order.entity.PaymentStatus.PENDING) {
+
+            throw new RuntimeException(
+                    "Order is no longer awaiting payment"
+            );
         }
 
-        // Restore stock and expire the order.
-        orderInventoryService.restoreReservedStock(
-                order.getId(),
+        if (!reference.equals(order.getPaymentReference())) {
+            throw new RuntimeException(
+                    "Order payment reference mismatch"
+            );
+        }
+
+        // The application deadline must actually have passed.
+        if (order.getPaymentExpiresAt() == null
+                || order.getPaymentExpiresAt()
+                .isAfter(LocalDateTime.now())) {
+
+            throw new RuntimeException(
+                    "Order payment deadline has not expired"
+            );
+        }
+
+        // Restore inventory.
+        boolean restored = orderInventoryService.restoreReservedStock(
+                orderId,
                 reference,
-                PaymentStatus.EXPIRED
+                com.amazon_backend.order.entity.PaymentStatus.EXPIRED
         );
 
-        // The payment entity has FAILED as its terminal unsuccessful
-        // state; the order separately records EXPIRED.
-        payment.setStatus(
-                com.amazon_backend.payment.entity.PaymentStatus.FAILED);
+        if (!restored) {
+            throw new RuntimeException(
+                    "Unable to restore inventory for expired payment"
+            );
+        }
+
+        /*
+         * The existing PaymentStatus enum has no EXPIRED value.
+         * Therefore:
+         *
+         * Payment status = FAILED
+         * Order payment status = EXPIRED
+         */
+
+        payment.setStatus(PaymentStatus.FAILED);
 
         payment.setUpdatedAt(LocalDateTime.now());
+
+        clearInitializationLease(payment);
 
         paymentRepository.save(payment);
     }
 
-}
-//the initializationLeaseToken is a security and concurrency control mechanism that helps us manage multiple payment initialization requests for the same order.
-//
-//Let me explain with an example from our marketplace.
-//1. The problem it solves
-//Imagine a customer places an order worth ₦150,000 and clicks Pay Now.
-//
-//The following happens:
-//1. Our backend creates a payment record.
-//2. It generates a unique initialization token.
-//3. It sends a request to Paystack to initialize the transaction.
-//4. Paystack returns the payment authorization URL.
 
-//Paystack verification
-//        |
-//        v
-//Validate amount
-//        |
-//        v
-//Validate ownership
-//        |
-//        v
-//Validate reference
-//        |
-//        v
-//Validate currency
-//        |
-//        v
-//Validate customer email
-//        |
-//        v
-//Check duplicate verification
-//        |
-//        v
-//Payment = SUCCESS
-//        |
-//        v
-//Order PaymentStatus = PAID
-//        |
-//        v
-//Order Status = CONFIRMED
+    // =========================================================
+    // 6. COMMON PAYMENT VALIDATION
+    // =========================================================
+
+    private void validatePaymentDetails(
+            Order order,
+            Payment payment,
+            String email,
+            String reference,
+            long amountInKobo,
+            String currency,
+            String customerEmail
+    ) {
+
+        // Verify order owner.
+        if (email == null
+                || email.isBlank()
+                || order.getUser() == null
+                || order.getUser().getEmail() == null
+                || !order.getUser().getEmail()
+                .equalsIgnoreCase(email)) {
+
+            throw new RuntimeException(
+                    "Payment order ownership verification failed"
+            );
+        }
+
+        // Verify transaction reference.
+        if (reference == null
+                || !reference.equals(payment.getReference())) {
+
+            throw new RuntimeException(
+                    "Payment reference mismatch"
+            );
+        }
+
+        // Verify amount.
+        if (payment.getAmount() == null
+                || payment.getAmount()
+                .multiply(BigDecimal.valueOf(100))
+                .longValueExact() != amountInKobo) {
+
+            throw new RuntimeException(
+                    "Payment amount mismatch"
+            );
+        }
+
+        // Verify currency.
+        if (currency == null
+                || payment.getCurrency() == null
+                || !payment.getCurrency()
+                .equalsIgnoreCase(currency)) {
+
+            throw new RuntimeException(
+                    "Payment currency mismatch"
+            );
+        }
+
+        // Verify Paystack customer email.
+        if (customerEmail == null
+                || customerEmail.isBlank()
+                || order.getUser().getEmail() == null
+                || !order.getUser().getEmail()
+                .equalsIgnoreCase(customerEmail)) {
+
+            throw new RuntimeException(
+                    "Paystack customer email mismatch"
+            );
+        }
+    }
+
+
+    // =========================================================
+    // 7. CLEAR INITIALIZATION LEASE
+    // =========================================================
+
+    private void clearInitializationLease(Payment payment) {
+
+        payment.setInitializationLeaseToken(null);
+
+        payment.setInitializationLeaseUntil(null);
+    }
+
+
+    // =========================================================
+    // 8. BUILD PAYMENT PREPARATION RESULT
+    // =========================================================
+
+    private PaymentPreparationResult buildResult(
+            Payment payment,
+            String email,
+            String authorizationUrl,
+            String accessCode,
+            String leaseToken
+    ) {
+
+        return new PaymentPreparationResult(
+                payment.getPaymentId(),
+                payment.getReference(),
+                email,
+                payment.getCurrency(),
+                payment.getAmount(),
+                authorizationUrl,
+                accessCode,
+                leaseToken
+        );
+    }
+
+}

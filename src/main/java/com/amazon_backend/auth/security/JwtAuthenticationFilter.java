@@ -1,8 +1,7 @@
 package com.amazon_backend.auth.security;
-import com.amazon_backend.auth.repository.UserRepository;
 import com.amazon_backend.auth.service.BlacklistedTokenService;
 import com.amazon_backend.auth.service.JwtService;
-import io.jsonwebtoken.io.IOException;
+import io.jsonwebtoken.JwtException;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -14,79 +13,98 @@ import org.springframework.security.core.userdetails.UserDetailsService;
 import org.springframework.security.web.authentication.WebAuthenticationDetailsSource;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
+import java.io.IOException;
 
-    @Component
-    public class JwtAuthenticationFilter extends OncePerRequestFilter {
-        private final JwtService jwtService;
-        private final UserDetailsService userDetailsService;
-        private final BlacklistedTokenService blacklistedTokenService;
+@Component
+public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
+    private final JwtService jwtService;
+    private final UserDetailsService userDetailsService;
+    private final BlacklistedTokenService blacklistedTokenService;
 
-        public JwtAuthenticationFilter(
-                JwtService jwtService,
-                UserRepository userRepository,
-                UserDetailsService userDetailsService, BlacklistedTokenService blacklistedTokenService) {
-            this.jwtService = jwtService;
-            this.userDetailsService =userDetailsService;
-            this.blacklistedTokenService = blacklistedTokenService;
+    public JwtAuthenticationFilter(
+            JwtService jwtService,
+            UserDetailsService userDetailsService,
+            BlacklistedTokenService blacklistedTokenService
+    ) {
+        this.jwtService = jwtService;
+        this.userDetailsService = userDetailsService;
+        this.blacklistedTokenService = blacklistedTokenService;
+    }
+
+    @Override
+    protected void doFilterInternal(
+            HttpServletRequest request,
+            HttpServletResponse response,
+            FilterChain filterChain
+    ) throws ServletException, IOException {
+
+        String authHeader = request.getHeader("Authorization");
+
+        // Allow requests without JWT to continue.
+        // This is important for public endpoints such as Paystack webhooks.
+        if (authHeader == null || !authHeader.startsWith("Bearer ")) {
+            filterChain.doFilter(request, response);
+            return;
         }
-        @Override
-        protected void doFilterInternal(
-                HttpServletRequest request,
-                HttpServletResponse response,
-                FilterChain filterChain
-        ) throws ServletException, IOException, java.io.IOException {
 
-            final String authHeader = request.getHeader("Authorization");
-            final String token;
-            final String email;
+        String token = authHeader.substring(7);
 
-            // Check if header exists
-            if (authHeader == null || !authHeader.startsWith("Bearer ")) {
-                filterChain.doFilter(request, response);
+        try {
+
+            // Reject empty or blacklisted tokens.
+            if (token.isBlank()
+                    || blacklistedTokenService.isBlacklisted(token)) {
+
+                response.sendError(
+                        HttpServletResponse.SC_UNAUTHORIZED,
+                        "Invalid or revoked authentication token"
+                );
+
                 return;
             }
 
-            // Extract token
-            token = authHeader.substring(7);
+            // Extract email from JWT.
+            String email = jwtService.extractEmail(token);
 
-            //Check blacklist here
-            if (blacklistedTokenService.isBlacklisted(token)) {
-                response.setStatus(HttpServletResponse.SC_FORBIDDEN);
-                filterChain.doFilter(request, response);
-                return;
-            }
-            // Extract email from token
-            email =jwtService.extractEmail(token);
+            // Authenticate user if not already authenticated.
+            if (email != null
+                    && SecurityContextHolder.getContext().getAuthentication() == null) {
 
-            // Check if user is not already authenticated
-            if (email != null && SecurityContextHolder.getContext().getAuthentication() == null) {
+                UserDetails userDetails =
+                        userDetailsService.loadUserByUsername(email);
 
-                UserDetails userDetails = userDetailsService.loadUserByUsername(email);
-
-
-//                User user = userRepository.findByEmail(email)
-//                        .orElseThrow(() -> new RuntimeException("User not found"));
-
-                //  Create authentication object
                 if (jwtService.isTokenValid(token, userDetails)) {
-                    UsernamePasswordAuthenticationToken authToken =
+
+                    UsernamePasswordAuthenticationToken authentication =
                             new UsernamePasswordAuthenticationToken(
                                     userDetails,
                                     null,
                                     userDetails.getAuthorities()
                             );
 
-                    authToken.setDetails(
-                            new WebAuthenticationDetailsSource().buildDetails(request)
+                    authentication.setDetails(
+                            new WebAuthenticationDetailsSource()
+                                    .buildDetails(request)
                     );
 
-                    // Set authentication in context
-                    SecurityContextHolder.getContext().setAuthentication(authToken);
+                    SecurityContextHolder.getContext()
+                            .setAuthentication(authentication);
                 }
             }
 
-            filterChain.doFilter(request, response);
-        }
-    }
+        } catch (JwtException | IllegalArgumentException ex) {
 
+            SecurityContextHolder.clearContext();
+
+            response.sendError(
+                    HttpServletResponse.SC_UNAUTHORIZED,
+                    "Invalid or expired authentication token"
+            );
+
+            return;
+        }
+
+        filterChain.doFilter(request, response);
+    }
+}

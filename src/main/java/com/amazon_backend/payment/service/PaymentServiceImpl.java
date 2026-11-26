@@ -355,9 +355,14 @@ public class PaymentServiceImpl implements PaymentService {
             );
         }
 
-        // Never confirm a payment based only on the webhook payload.
+        // A charge.success webhook must be independently confirmed
+// as successful by Paystack's verification API.
+
         if (!"success".equalsIgnoreCase(data.getStatus())) {
-            return;
+            throw new IllegalStateException(
+                    "Paystack webhook received, but transaction verification "
+                            + "returned status: " + data.getStatus()
+            );
         }
 
         // The existing confirmation method checks:
