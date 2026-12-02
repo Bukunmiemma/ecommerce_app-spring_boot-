@@ -61,6 +61,12 @@ public class OrderInventoryService {
         if (order.getStatus() == OrderStatus.CANCELLED) {
             return false;
         }
+        //This protects against accidentally restoring stock for an order that has already been confirmed
+        if (order.getStatus() != OrderStatus.PENDING) {
+            throw new IllegalStateException(
+                    "Only pending orders can have their reserved stock restored"
+            );
+        }
 
 // 3. Never expire an order before its actual deadline.
         if (finalPaymentStatus == PaymentStatus.EXPIRED
