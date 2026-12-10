@@ -48,6 +48,15 @@ public class Order {
     @Column
     private LocalDateTime paymentExpiresAt;
 
+    @Column(nullable = false, length = 3)
+    private String currencyCode = "NGN";
+
+    @OneToMany(
+            mappedBy = "order",
+            cascade = CascadeType.ALL,
+            orphanRemoval = true
+    )
+    private List<OrderVendorAllocation> vendorAllocations = new ArrayList<>();
 
     public Long getId() {
         return id;
@@ -119,6 +128,23 @@ public class Order {
 
     public void setPaymentExpiresAt(LocalDateTime paymentExpiresAt) {
         this.paymentExpiresAt = paymentExpiresAt;
+    }
+
+    public String getCurrencyCode() {
+        return currencyCode;
+    }
+
+    public void setCurrencyCode(String currencyCode) {
+        this.currencyCode = currencyCode;
+    }
+
+    public List<OrderVendorAllocation> getVendorAllocations() {
+        return vendorAllocations;
+    }
+
+    public void setVendorAllocations(
+            List<OrderVendorAllocation> vendorAllocations) {
+        this.vendorAllocations = vendorAllocations;
     }
 }
 
