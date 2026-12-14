@@ -54,6 +54,17 @@ public class OrderVendorAllocation {
             createdAt = LocalDateTime.now();
         }
     }
+    @Enumerated(EnumType.STRING)
+    @Column(nullable = false, length = 30)
+    private AllocationStatus status = AllocationStatus.PENDING_PAYMENT;
+
+    public AllocationStatus getStatus() {
+        return status;
+    }
+
+    public void setStatus(AllocationStatus status) {
+        this.status = status;
+    }
 
     public Long getId() {
         return id;
