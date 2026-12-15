@@ -525,11 +525,13 @@ public class PaymentPreparationService {
 
         Long orderId = initialPayment.getOrder().getId();
 
+        // Lock order first.
         Order order = orderRepository.findByIdForUpdate(orderId)
                 .orElseThrow(() ->
                         new RuntimeException("Order not found")
                 );
 
+        // Lock payment second.
         Payment payment = paymentRepository
                 .findByReferenceForUpdate(reference)
                 .orElseThrow(() ->
@@ -546,7 +548,7 @@ public class PaymentPreparationService {
                 customerEmail
         );
 
-        // Duplicate failure confirmation.
+        // Handle duplicate failure confirmation.
         if (payment.getStatus() == PaymentStatus.FAILED) {
 
             if (order.getStatus() == OrderStatus.CANCELLED
@@ -595,31 +597,20 @@ public class PaymentPreparationService {
             );
         }
 
-        payment.setStatus(PaymentStatus.FAILED);
-
-        payment.setUpdatedAt(LocalDateTime.now());
-
-        clearInitializationLease(payment);
-
-        paymentRepository.save(payment);
-
-
-
-
         // Cancel vendor allocations because payment failed.
         order.getVendorAllocations().forEach(allocation ->
                 allocation.setStatus(AllocationStatus.CANCELLED)
         );
 
+        // Update payment.
         payment.setStatus(PaymentStatus.FAILED);
         payment.setUpdatedAt(LocalDateTime.now());
 
+        // Release initialization lease.
         clearInitializationLease(payment);
 
         paymentRepository.save(payment);
-
     }
-
 
 
     // 5. CONFIRM EXPIRED PAYMENT
