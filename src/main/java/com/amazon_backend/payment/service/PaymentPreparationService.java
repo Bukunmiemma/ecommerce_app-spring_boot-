@@ -3,6 +3,7 @@ package com.amazon_backend.payment.service;
 import com.amazon_backend.auth.entity.User;
 import com.amazon_backend.auth.repository.UserRepository;
 
+import com.amazon_backend.order.entity.AllocationStatus;
 import com.amazon_backend.order.entity.Order;
 import com.amazon_backend.order.entity.OrderStatus;
 import com.amazon_backend.order.repositories.OrderRepository;
@@ -483,28 +484,29 @@ public class PaymentPreparationService {
 
         // Confirm payment.
         payment.setStatus(PaymentStatus.SUCCESS);
-
         payment.setUpdatedAt(LocalDateTime.now());
 
-        // Confirm order.
+// Confirm order.
         order.setPaymentStatus(
                 com.amazon_backend.order.entity.PaymentStatus.PAID
         );
 
         order.setStatus(OrderStatus.CONFIRMED);
 
-        // Release any remaining initialization lease.
+// Update all vendor allocations.
+        order.getVendorAllocations().forEach(allocation ->
+                allocation.setStatus(AllocationStatus.AWAITING_DELIVERY)
+        );
+
+// Release any remaining initialization lease.
         clearInitializationLease(payment);
 
         paymentRepository.save(payment);
-
         orderRepository.save(order);
     }
 
 
-    // =========================================================
     // 4. CONFIRM FAILED PAYMENT
-    // =========================================================
 
     @Transactional
     public void confirmFailedPayment(
@@ -600,12 +602,27 @@ public class PaymentPreparationService {
         clearInitializationLease(payment);
 
         paymentRepository.save(payment);
+
+
+
+
+        // Cancel vendor allocations because payment failed.
+        order.getVendorAllocations().forEach(allocation ->
+                allocation.setStatus(AllocationStatus.CANCELLED)
+        );
+
+        payment.setStatus(PaymentStatus.FAILED);
+        payment.setUpdatedAt(LocalDateTime.now());
+
+        clearInitializationLease(payment);
+
+        paymentRepository.save(payment);
+
     }
 
 
-    // =========================================================
+
     // 5. CONFIRM EXPIRED PAYMENT
-    // =========================================================
 
     @Transactional
     public void confirmExpiredPayment(
@@ -711,6 +728,10 @@ public class PaymentPreparationService {
          * Payment status = FAILED
          * Order payment status = EXPIRED
          */
+        // Cancel vendor allocations because payment expired.
+        order.getVendorAllocations().forEach(allocation ->
+                allocation.setStatus(AllocationStatus.CANCELLED)
+        );
 
         payment.setStatus(PaymentStatus.FAILED);
 
@@ -722,9 +743,7 @@ public class PaymentPreparationService {
     }
 
 
-    // =========================================================
     // 6. COMMON PAYMENT VALIDATION
-    // =========================================================
 
     private void validatePaymentDetails(
             Order order,
