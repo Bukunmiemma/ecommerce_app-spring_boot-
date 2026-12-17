@@ -22,6 +22,7 @@ import org.springframework.web.server.ResponseStatusException;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.UUID;
+import com.amazon_backend.wallet.service.VendorWalletService;
 
 @Service
 public class PaymentPreparationService {
@@ -30,17 +31,20 @@ public class PaymentPreparationService {
     private final OrderRepository orderRepository;
     private final UserRepository userRepository;
     private final OrderInventoryService orderInventoryService;
+    private final VendorWalletService vendorWalletService;
 
     public PaymentPreparationService(
             PaymentRepository paymentRepository,
             OrderRepository orderRepository,
             UserRepository userRepository,
-            OrderInventoryService orderInventoryService
+            OrderInventoryService orderInventoryService,
+            VendorWalletService vendorWalletService
     ) {
         this.paymentRepository = paymentRepository;
         this.orderRepository = orderRepository;
         this.userRepository = userRepository;
         this.orderInventoryService = orderInventoryService;
+        this.vendorWalletService = vendorWalletService;
     }
 
 
@@ -497,6 +501,9 @@ public class PaymentPreparationService {
         order.getVendorAllocations().forEach(allocation ->
                 allocation.setStatus(AllocationStatus.AWAITING_DELIVERY)
         );
+        // Record vendor earnings as pending.
+        //connecting the wallet system we just created to your existing Paystack payment system.
+        vendorWalletService.recordPendingEarnings(order);
 
 // Release any remaining initialization lease.
         clearInitializationLease(payment);
