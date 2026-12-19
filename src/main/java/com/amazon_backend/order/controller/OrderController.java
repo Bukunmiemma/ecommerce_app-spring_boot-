@@ -1,5 +1,7 @@
 package com.amazon_backend.order.controller;
+import com.amazon_backend.order.dto.OrderFulfillmentResponse;
 import com.amazon_backend.order.dto.OrderResponse;
+import com.amazon_backend.order.service.OrderFulfillmentService;
 import com.amazon_backend.order.service.OrderService;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
@@ -11,9 +13,14 @@ import java.util.List;
 public class OrderController {
 
     private final OrderService orderService;
+    private final OrderFulfillmentService orderFulfillmentService;
 
-    public OrderController(OrderService orderService) {
+
+    public OrderController(OrderService orderService,
+                           OrderFulfillmentService orderFulfillmentService
+                           ) {
         this.orderService = orderService;
+        this.orderFulfillmentService = orderFulfillmentService;
     }
 
     @PostMapping("/checkout")
@@ -35,5 +42,17 @@ public class OrderController {
         String email = authentication.getName();
         OrderResponse order = orderService.getOrderById(email, orderId);
         return ResponseEntity.ok(order);
+    }
+    @PatchMapping("/{orderId}/confirm-delivery")
+    public ResponseEntity<OrderFulfillmentResponse> confirmDelivery(
+            @PathVariable Long orderId,
+            Authentication authentication
+    ) {
+        return ResponseEntity.ok(
+                orderFulfillmentService.confirmDelivery(
+                        authentication.getName(),
+                        orderId
+                )
+        );
     }
 }

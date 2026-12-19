@@ -17,7 +17,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.util.Comparator;
-
+// Releases pending earnings and records ledger entries
 @Service
 public class VendorWalletService {
 
@@ -179,4 +179,143 @@ public class VendorWalletService {
             ledgerRepository.save(entry);
         }
     }
+
+
+
+
+    /*
+     * Release pending vendor earnings after the customer
+     * confirms delivery of the complete order.
+     *
+     * This method joins the delivery confirmation transaction.
+     */
+    @Transactional
+    public void releasePendingEarnings(Order order) {
+
+        for (OrderVendorAllocation allocation
+                : order.getVendorAllocations().stream()
+                .sorted(Comparator.comparing(
+                        a -> a.getStore().getId()
+                ))
+                .toList()) {
+
+            Long storeId = allocation.getStore().getId();
+
+            String idempotencyKey =
+                    "ALLOCATION-" + allocation.getId()
+                            + "-PENDING-RELEASE";
+
+            /*
+             * A previous successful release must never
+             * be credited or debited a second time.
+             */
+            if (ledgerRepository.existsByIdempotencyKey(
+                    idempotencyKey)) {
+
+                allocation.setStatus(AllocationStatus.DELIVERED);
+                continue;
+            }
+
+            if (allocation.getStatus()
+                    != AllocationStatus.SHIPPED) {
+
+                throw new IllegalStateException(
+                        "Allocation has not been shipped: "
+                                + allocation.getId()
+                );
+            }
+
+            /*
+             * Lock the vendor wallet before changing balances.
+             */
+            VendorWallet wallet = walletRepository
+                    .findByStoreIdForUpdate(storeId)
+                    .orElseThrow(() -> new IllegalStateException(
+                            "Vendor wallet not found for store "
+                                    + storeId
+                    ));
+
+            if (!wallet.getCurrencyCode().equalsIgnoreCase(
+                    allocation.getCurrencyCode())) {
+
+                throw new IllegalStateException(
+                        "Wallet currency does not match allocation currency"
+                );
+            }
+
+            BigDecimal amount = allocation.getVendorPayable();
+
+            if (amount == null
+                    || amount.compareTo(BigDecimal.ZERO) <= 0) {
+
+                throw new IllegalStateException(
+                        "Invalid vendor payable for allocation "
+                                + allocation.getId()
+                );
+            }
+
+            BigDecimal currentPending =
+                    wallet.getPendingBalance();
+
+            if (currentPending.compareTo(amount) < 0) {
+
+                throw new IllegalStateException(
+                        "Insufficient pending balance for allocation "
+                                + allocation.getId()
+                );
+            }
+
+            /*
+             * Move money from pending to available.
+             */
+            BigDecimal newPending =
+                    currentPending.subtract(amount);
+
+            BigDecimal newAvailable =
+                    wallet.getAvailableBalance().add(amount);
+
+            wallet.setPendingBalance(newPending);
+            wallet.setAvailableBalance(newAvailable);
+
+            walletRepository.save(wallet);
+
+            /*
+             * Record the release in the immutable ledger.
+             */
+            VendorLedgerEntry entry = new VendorLedgerEntry();
+
+            entry.setWallet(wallet);
+            entry.setAllocation(allocation);
+
+            entry.setEntryType(
+                    LedgerEntryType.PENDING_RELEASE
+            );
+
+            entry.setAmount(amount);
+
+            entry.setPendingBalanceAfter(newPending);
+
+            entry.setAvailableBalanceAfter(newAvailable);
+
+            entry.setCurrencyCode(
+                    allocation.getCurrencyCode()
+            );
+
+            entry.setIdempotencyKey(idempotencyKey);
+
+            entry.setDescription(
+                    "Vendor earnings released after delivery confirmation "
+                            + "for order "
+                            + order.getId()
+            );
+
+            ledgerRepository.save(entry);
+
+            /*
+             * Mark this vendor allocation as delivered.
+             */
+            allocation.setStatus(AllocationStatus.DELIVERED);
+        }
+    }
+
 }

@@ -1,5 +1,7 @@
 package com.amazon_backend.store.controller;
 
+import com.amazon_backend.order.dto.OrderFulfillmentResponse;
+import com.amazon_backend.order.service.OrderFulfillmentService;
 import com.amazon_backend.store.dto.CreateStoreRequest;
 import com.amazon_backend.store.dto.StoreResponse;
 import com.amazon_backend.store.service.StoreService;
@@ -18,9 +20,12 @@ import java.util.List;
 @RequestMapping("/api/stores")
 public class StoreController {
     private final StoreService storeService;
+    private final OrderFulfillmentService orderFulfillmentService;
 
-    public StoreController(StoreService storeService) {
+
+    public StoreController(StoreService storeService , OrderFulfillmentService orderFulfillmentService){
         this.storeService = storeService;
+        this.orderFulfillmentService = orderFulfillmentService;
     }
 
     @PostMapping
@@ -76,6 +81,20 @@ public class StoreController {
                                 size,
                                 Sort.by(Sort.Direction.ASC, "name")
                         )
+                )
+        );
+    }
+    @PatchMapping("/{storeId}/orders/{orderId}/ship")
+    public ResponseEntity<OrderFulfillmentResponse> markAsShipped(
+            @PathVariable Long storeId,
+            @PathVariable Long orderId,
+            Authentication authentication
+    ) {
+        return ResponseEntity.ok(
+                orderFulfillmentService.markAllocationAsShipped(
+                        authentication.getName(),
+                        storeId,
+                        orderId
                 )
         );
     }
