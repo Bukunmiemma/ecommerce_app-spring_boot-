@@ -18,6 +18,27 @@ import org.springframework.transaction.annotation.Transactional;
 import java.math.BigDecimal;
 import java.util.Comparator;
 // Releases pending earnings and records ledger entries
+
+
+import com.amazon_backend.order.entity.AllocationStatus;
+import com.amazon_backend.order.entity.Order;
+import com.amazon_backend.order.entity.OrderVendorAllocation;
+import com.amazon_backend.store.entity.Store;
+import com.amazon_backend.wallet.entity.LedgerEntryType;
+import com.amazon_backend.wallet.entity.VendorLedgerEntry;
+import com.amazon_backend.wallet.entity.VendorWallet;
+import com.amazon_backend.wallet.repository.VendorLedgerRepository;
+import com.amazon_backend.wallet.repository.VendorWalletRepository;
+
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.LockModeType;
+
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.math.BigDecimal;
+import java.util.Comparator;
+
 @Service
 public class VendorWalletService {
 
@@ -39,9 +60,6 @@ public class VendorWalletService {
      * Record vendor earnings after successful payment.
      *
      * Earnings remain pending until delivery is confirmed.
-     *
-     * This method must execute inside the payment confirmation
-     * database transaction.
      */
     @Transactional
     public void recordPendingEarnings(Order order) {
@@ -60,10 +78,17 @@ public class VendorWalletService {
 
             Long storeId = allocation.getStore().getId();
 
+            BigDecimal amount = allocation.getVendorPayable();
+
+            validateAmount(allocation, amount);
+
+            String idempotencyKey =
+                    "ALLOCATION-" + allocation.getId()
+                            + "-PENDING-CREDIT";
+
             /*
-             * Lock the store first.
-             * This serializes wallet creation and updates
-             * for simultaneous orders belonging to one store.
+             * Lock the store to serialize wallet creation
+             * and updates for simultaneous orders.
              */
             Store store = entityManager.find(
                     Store.class,
@@ -77,15 +102,23 @@ public class VendorWalletService {
                 );
             }
 
-            String idempotencyKey =
-                    "ALLOCATION-" + allocation.getId()
-                            + "-PENDING-CREDIT";
-
             /*
-             * Prevent duplicate ledger credits.
+             * Verify an existing credit instead of blindly
+             * skipping it.
              */
-            if (ledgerRepository.existsByIdempotencyKey(
-                    idempotencyKey)) {
+            var existingCredit = ledgerRepository
+                    .findByIdempotencyKey(idempotencyKey);
+
+            if (existingCredit.isPresent()) {
+
+                validateLedgerEntry(
+                        existingCredit.get(),
+                        allocation,
+                        LedgerEntryType.PENDING_CREDIT,
+                        storeId,
+                        amount
+                );
+
                 continue;
             }
 
@@ -99,7 +132,9 @@ public class VendorWalletService {
             if (wallet == null) {
 
                 wallet = new VendorWallet();
+
                 wallet.setStore(store);
+
                 wallet.setCurrencyCode(
                         allocation.getCurrencyCode()
                 );
@@ -110,31 +145,10 @@ public class VendorWalletService {
                 wallet = walletRepository.saveAndFlush(wallet);
             }
 
-            /*
-             * Prevent mixing currencies in one wallet.
-             */
-            if (!wallet.getCurrencyCode().equalsIgnoreCase(
-                    allocation.getCurrencyCode())) {
-
-                throw new IllegalStateException(
-                        "Wallet currency does not match allocation currency"
-                );
-            }
-
-            BigDecimal amount = allocation.getVendorPayable();
-
-            if (amount == null
-                    || amount.compareTo(BigDecimal.ZERO) <= 0) {
-
-                throw new IllegalStateException(
-                        "Invalid vendor payable for allocation "
-                                + allocation.getId()
-                );
-            }
+            validateWalletCurrency(wallet, allocation);
 
             /*
              * Credit pending balance only.
-             * Available balance remains unchanged.
              */
             BigDecimal newPendingBalance =
                     wallet.getPendingBalance().add(amount);
@@ -144,7 +158,7 @@ public class VendorWalletService {
             walletRepository.save(wallet);
 
             /*
-             * Create immutable financial history.
+             * Record immutable financial history.
              */
             VendorLedgerEntry entry = new VendorLedgerEntry();
 
@@ -180,14 +194,9 @@ public class VendorWalletService {
         }
     }
 
-
-
-
     /*
      * Release pending vendor earnings after the customer
      * confirms delivery of the complete order.
-     *
-     * This method joins the delivery confirmation transaction.
      */
     @Transactional
     public void releasePendingEarnings(Order order) {
@@ -201,21 +210,43 @@ public class VendorWalletService {
 
             Long storeId = allocation.getStore().getId();
 
-            String idempotencyKey =
+            BigDecimal amount = allocation.getVendorPayable();
+
+            validateAmount(allocation, amount);
+
+            String creditKey =
+                    "ALLOCATION-" + allocation.getId()
+                            + "-PENDING-CREDIT";
+
+            String releaseKey =
                     "ALLOCATION-" + allocation.getId()
                             + "-PENDING-RELEASE";
 
             /*
-             * A previous successful release must never
-             * be credited or debited a second time.
+             * Check whether this allocation has already
+             * been released.
              */
-            if (ledgerRepository.existsByIdempotencyKey(
-                    idempotencyKey)) {
+            var existingRelease = ledgerRepository
+                    .findByIdempotencyKey(releaseKey);
+
+            if (existingRelease.isPresent()) {
+
+                validateLedgerEntry(
+                        existingRelease.get(),
+                        allocation,
+                        LedgerEntryType.PENDING_RELEASE,
+                        storeId,
+                        amount
+                );
 
                 allocation.setStatus(AllocationStatus.DELIVERED);
+
                 continue;
             }
 
+            /*
+             * Only shipped allocations can be released.
+             */
             if (allocation.getStatus()
                     != AllocationStatus.SHIPPED) {
 
@@ -224,6 +255,27 @@ public class VendorWalletService {
                                 + allocation.getId()
                 );
             }
+
+            /*
+             * The original pending credit must exist.
+             * We must never release money that was not
+             * previously recorded as pending earnings.
+             */
+            VendorLedgerEntry pendingCredit = ledgerRepository
+                    .findByIdempotencyKey(creditKey)
+                    .orElseThrow(() -> new IllegalStateException(
+                            "Pending credit ledger entry not found "
+                                    + "for allocation "
+                                    + allocation.getId()
+                    ));
+
+            validateLedgerEntry(
+                    pendingCredit,
+                    allocation,
+                    LedgerEntryType.PENDING_CREDIT,
+                    storeId,
+                    amount
+            );
 
             /*
              * Lock the vendor wallet before changing balances.
@@ -235,24 +287,7 @@ public class VendorWalletService {
                                     + storeId
                     ));
 
-            if (!wallet.getCurrencyCode().equalsIgnoreCase(
-                    allocation.getCurrencyCode())) {
-
-                throw new IllegalStateException(
-                        "Wallet currency does not match allocation currency"
-                );
-            }
-
-            BigDecimal amount = allocation.getVendorPayable();
-
-            if (amount == null
-                    || amount.compareTo(BigDecimal.ZERO) <= 0) {
-
-                throw new IllegalStateException(
-                        "Invalid vendor payable for allocation "
-                                + allocation.getId()
-                );
-            }
+            validateWalletCurrency(wallet, allocation);
 
             BigDecimal currentPending =
                     wallet.getPendingBalance();
@@ -266,7 +301,7 @@ public class VendorWalletService {
             }
 
             /*
-             * Move money from pending to available.
+             * Move earnings from pending to available.
              */
             BigDecimal newPending =
                     currentPending.subtract(amount);
@@ -301,21 +336,116 @@ public class VendorWalletService {
                     allocation.getCurrencyCode()
             );
 
-            entry.setIdempotencyKey(idempotencyKey);
+            entry.setIdempotencyKey(releaseKey);
 
             entry.setDescription(
-                    "Vendor earnings released after delivery confirmation "
-                            + "for order "
+                    "Vendor earnings released after delivery "
+                            + "confirmation for order "
                             + order.getId()
             );
 
             ledgerRepository.save(entry);
 
-            /*
-             * Mark this vendor allocation as delivered.
-             */
             allocation.setStatus(AllocationStatus.DELIVERED);
         }
     }
 
+    /*
+     * Validate the amount associated with an allocation.
+     */
+    private void validateAmount(
+            OrderVendorAllocation allocation,
+            BigDecimal amount
+    ) {
+
+        if (amount == null
+                || amount.compareTo(BigDecimal.ZERO) <= 0) {
+
+            throw new IllegalStateException(
+                    "Invalid vendor payable for allocation "
+                            + allocation.getId()
+            );
+        }
+    }
+
+    /*
+     * Ensure a wallet cannot contain multiple currencies.
+     */
+    private void validateWalletCurrency(
+            VendorWallet wallet,
+            OrderVendorAllocation allocation
+    ) {
+
+        if (wallet.getCurrencyCode() == null
+                || allocation.getCurrencyCode() == null
+                || !wallet.getCurrencyCode().equalsIgnoreCase(
+                allocation.getCurrencyCode()
+        )) {
+
+            throw new IllegalStateException(
+                    "Wallet currency does not match allocation currency"
+            );
+        }
+    }
+
+    /*
+     * Verify that a ledger entry genuinely belongs to
+     * the expected allocation, store, amount and currency.
+     */
+    private void validateLedgerEntry(
+            VendorLedgerEntry entry,
+            OrderVendorAllocation allocation,
+            LedgerEntryType expectedType,
+            Long expectedStoreId,
+            BigDecimal expectedAmount
+    ) {
+
+        if (entry.getAllocation() == null
+                || !entry.getAllocation().getId()
+                .equals(allocation.getId())) {
+
+            throw new IllegalStateException(
+                    "Ledger allocation mismatch for allocation "
+                            + allocation.getId()
+            );
+        }
+
+        if (entry.getWallet() == null
+                || entry.getWallet().getStore() == null
+                || !entry.getWallet().getStore().getId()
+                .equals(expectedStoreId)) {
+
+            throw new IllegalStateException(
+                    "Ledger wallet does not belong to the expected store"
+            );
+        }
+
+        if (entry.getEntryType() != expectedType) {
+
+            throw new IllegalStateException(
+                    "Unexpected ledger entry type for allocation "
+                            + allocation.getId()
+            );
+        }
+
+        if (entry.getAmount() == null
+                || entry.getAmount().compareTo(expectedAmount) != 0) {
+
+            throw new IllegalStateException(
+                    "Ledger amount does not match allocation "
+                            + allocation.getId()
+            );
+        }
+
+        if (entry.getCurrencyCode() == null
+                || !entry.getCurrencyCode().equalsIgnoreCase(
+                allocation.getCurrencyCode()
+        )) {
+
+            throw new IllegalStateException(
+                    "Ledger currency does not match allocation "
+                            + allocation.getId()
+            );
+        }
+    }
 }
