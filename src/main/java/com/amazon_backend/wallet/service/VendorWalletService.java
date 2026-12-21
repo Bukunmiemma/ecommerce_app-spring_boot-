@@ -17,27 +17,6 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.util.Comparator;
-// Releases pending earnings and records ledger entries
-
-
-import com.amazon_backend.order.entity.AllocationStatus;
-import com.amazon_backend.order.entity.Order;
-import com.amazon_backend.order.entity.OrderVendorAllocation;
-import com.amazon_backend.store.entity.Store;
-import com.amazon_backend.wallet.entity.LedgerEntryType;
-import com.amazon_backend.wallet.entity.VendorLedgerEntry;
-import com.amazon_backend.wallet.entity.VendorWallet;
-import com.amazon_backend.wallet.repository.VendorLedgerRepository;
-import com.amazon_backend.wallet.repository.VendorWalletRepository;
-
-import jakarta.persistence.EntityManager;
-import jakarta.persistence.LockModeType;
-
-import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
-
-import java.math.BigDecimal;
-import java.util.Comparator;
 
 @Service
 public class VendorWalletService {
