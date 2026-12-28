@@ -604,10 +604,7 @@ public class PaymentPreparationService {
             );
         }
 
-        // Cancel vendor allocations because payment failed.
-        order.getVendorAllocations().forEach(allocation ->
-                allocation.setStatus(AllocationStatus.CANCELLED)
-        );
+
 
         // Update payment.
         payment.setStatus(PaymentStatus.FAILED);
@@ -726,10 +723,7 @@ public class PaymentPreparationService {
          * Payment status = FAILED
          * Order payment status = EXPIRED
          */
-        // Cancel vendor allocations because payment expired.
-        order.getVendorAllocations().forEach(allocation ->
-                allocation.setStatus(AllocationStatus.CANCELLED)
-        );
+
 
         payment.setStatus(PaymentStatus.FAILED);
 

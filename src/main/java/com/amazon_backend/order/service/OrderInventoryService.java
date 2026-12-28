@@ -1,9 +1,6 @@
 package com.amazon_backend.order.service;
-import com.amazon_backend.order.entity.PaymentStatus;
+import com.amazon_backend.order.entity.*;
 import org.springframework.stereotype.Service;
-import com.amazon_backend.order.entity.Order;
-import com.amazon_backend.order.entity.OrderItem;
-import com.amazon_backend.order.entity.OrderStatus;
 import com.amazon_backend.order.repositories.OrderRepository;
 import com.amazon_backend.product.entity.Product;
 import com.amazon_backend.product.repository.ProductRepository;
@@ -155,11 +152,22 @@ public class OrderInventoryService {
             product.setStockQuantity(restoredStock);
         }
 
-        // 8. Update order state in the same transaction.
+        // 8. Cancel all vendor allocations in the same transaction.
+
+        //This ensures that inventory restoration, order cancellation and
+        // vendor allocation cancellation happen within the same transaction.
+        //If any operation fails, the transaction rolls back.
+
+        order.getVendorAllocations().forEach(allocation ->
+                allocation.setStatus(AllocationStatus.CANCELLED)
+        );
+
+        // 9. Update order state in the same transaction.
         order.setStatus(OrderStatus.CANCELLED);
         order.setPaymentStatus(finalPaymentStatus);
 
         return true;
+
     }
 }
 
