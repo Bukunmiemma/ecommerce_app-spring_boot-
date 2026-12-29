@@ -1,7 +1,10 @@
 package com.amazon_backend.wallet.service;
+
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientResponseException;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.util.List;
 import java.util.Map;
@@ -17,22 +20,26 @@ public class PaystackPayoutService {
 
     public List<BankData> getNigerianBanks() {
 
-        BankListResponse response = paystackRestClient
-                .get()
-                .uri("/bank?currency=NGN&perPage=100")
-                .retrieve()
-                .body(BankListResponse.class);
+        try {
+            BankListResponse response = paystackRestClient
+                    .get()
+                    .uri("/bank?currency=NGN&perPage=100")
+                    .retrieve()
+                    .body(BankListResponse.class);
 
-        if (response == null
-                || !response.status
-                || response.data == null) {
+            if (response == null || !response.status
+                    || response.data == null) {
+                throw new ResponseStatusException(
+                        HttpStatus.BAD_GATEWAY,
+                        "Unable to retrieve banks from Paystack"
+                );
+            }
 
-            throw new IllegalStateException(
-                    "Unable to retrieve banks from Paystack"
-            );
+            return response.data;
+
+        } catch (RestClientResponseException ex) {
+            throw handlePaystackError(ex);
         }
-
-        return response.data;
     }
 
     public BankData getBankByCode(String bankCode) {
@@ -42,7 +49,8 @@ public class PaystackPayoutService {
                 .filter(bank -> bankCode.equals(bank.code))
                 .findFirst()
                 .orElseThrow(() ->
-                        new IllegalArgumentException(
+                        new ResponseStatusException(
+                                HttpStatus.BAD_REQUEST,
                                 "Selected bank is not supported"
                         )
                 );
@@ -53,28 +61,33 @@ public class PaystackPayoutService {
             String bankCode
     ) {
 
-        ResolveResponse response = paystackRestClient
-                .get()
-                .uri(uriBuilder -> uriBuilder
-                        .path("/bank/resolve")
-                        .queryParam("account_number", accountNumber)
-                        .queryParam("bank_code", bankCode)
-                        .build())
-                .retrieve()
-                .body(ResolveResponse.class);
+        try {
+            ResolveResponse response = paystackRestClient
+                    .get()
+                    .uri(uriBuilder -> uriBuilder
+                            .path("/bank/resolve")
+                            .queryParam("account_number", accountNumber)
+                            .queryParam("bank_code", bankCode)
+                            .build())
+                    .retrieve()
+                    .body(ResolveResponse.class);
 
-        if (response == null
-                || !response.status
-                || response.data == null
-                || response.data.accountName == null
-                || response.data.accountName.isBlank()) {
+            if (response == null || !response.status
+                    || response.data == null
+                    || response.data.account_name == null
+                    || response.data.account_name.isBlank()) {
 
-            throw new IllegalArgumentException(
-                    "Unable to verify this bank account"
-            );
+                throw new ResponseStatusException(
+                        HttpStatus.BAD_REQUEST,
+                        "Unable to verify this bank account"
+                );
+            }
+
+            return response.data.account_name.trim();
+
+        } catch (RestClientResponseException ex) {
+            throw handlePaystackError(ex);
         }
-
-        return response.data.accountName.trim();
     }
 
     public String createTransferRecipient(
@@ -91,35 +104,48 @@ public class PaystackPayoutService {
                 "currency", "NGN"
         );
 
-        RecipientResponse response;
-
         try {
-            response = paystackRestClient
+            RecipientResponse response = paystackRestClient
                     .post()
                     .uri("/transferrecipient")
                     .body(request)
                     .retrieve()
                     .body(RecipientResponse.class);
 
+            if (response == null || !response.status
+                    || response.data == null
+                    || response.data.recipient_code == null
+                    || response.data.recipient_code.isBlank()) {
+
+                throw new ResponseStatusException(
+                        HttpStatus.BAD_GATEWAY,
+                        "Invalid recipient response from Paystack"
+                );
+            }
+
+            return response.data.recipient_code;
+
         } catch (RestClientResponseException ex) {
+            throw handlePaystackError(ex);
+        }
+    }
 
-            throw new IllegalStateException(
-                    "Paystack could not create the payout recipient"
+    private ResponseStatusException handlePaystackError(
+            RestClientResponseException ex
+    ) {
+
+        if (ex.getStatusCode().value() == 429) {
+            return new ResponseStatusException(
+                    HttpStatus.TOO_MANY_REQUESTS,
+                    "Paystack's test-mode account verification limit " +
+                            "has been reached. Please retry when the limit resets."
             );
         }
 
-        if (response == null
-                || !response.status
-                || response.data == null
-                || response.data.recipientCode == null
-                || response.data.recipientCode.isBlank()) {
-
-            throw new IllegalStateException(
-                    "Invalid recipient response from Paystack"
-            );
-        }
-
-        return response.data.recipientCode;
+        return new ResponseStatusException(
+                HttpStatus.BAD_GATEWAY,
+                "Paystack could not complete the requested operation."
+        );
     }
 
     public static class BankListResponse {
@@ -138,8 +164,8 @@ public class PaystackPayoutService {
     }
 
     public static class ResolveData {
-        public String accountNumber;
-        public String accountName;
+        public String account_number;
+        public String account_name;
     }
 
     public static class RecipientResponse {
@@ -148,6 +174,6 @@ public class PaystackPayoutService {
     }
 
     public static class RecipientData {
-        public String recipientCode;
+        public String recipient_code;
     }
 }

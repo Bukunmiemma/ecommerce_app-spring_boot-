@@ -21,6 +21,7 @@ public class VendorPayoutAccountController {
         this.payoutAccountService = payoutAccountService;
     }
 
+    // Get list of Nigerian banks
     @GetMapping("/payout/banks")
     public ResponseEntity<List<PayoutBankResponse>> getBanks(
             @PathVariable Long storeId,
@@ -34,7 +35,7 @@ public class VendorPayoutAccountController {
                 )
         );
     }
-
+    //Verify bank account
     @PostMapping("/payout-account/verify")
     public ResponseEntity<PayoutAccountVerificationResponse>
     verifyAccount(
@@ -52,6 +53,7 @@ public class VendorPayoutAccountController {
         );
     }
 
+      // Save payout account
     @PostMapping("/payout-account")
     public ResponseEntity<PayoutAccountResponse> savePayoutAccount(
             @PathVariable Long storeId,
