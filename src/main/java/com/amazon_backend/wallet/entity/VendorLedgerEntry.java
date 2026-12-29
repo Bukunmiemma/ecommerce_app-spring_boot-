@@ -32,7 +32,7 @@ public class VendorLedgerEntry {
     private VendorWallet wallet;
 
     @ManyToOne(fetch = FetchType.LAZY)
-    @JoinColumn(name = "allocation_id", nullable = false)
+    @JoinColumn(name = "allocation_id")
     private OrderVendorAllocation allocation;
 
     @Enumerated(EnumType.STRING)
@@ -59,6 +59,10 @@ public class VendorLedgerEntry {
 
     @Column(nullable = false)
     private LocalDateTime createdAt;
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "withdrawal_id")
+    private VendorWithdrawal withdrawal;
 
     @PrePersist
     public void onCreate() {
@@ -129,5 +133,13 @@ public class VendorLedgerEntry {
     }
 
     public LocalDateTime getCreatedAt() { return createdAt; }
+
+    public VendorWithdrawal getWithdrawal() {
+        return withdrawal;
+    }
+
+    public void setWithdrawal(VendorWithdrawal withdrawal) {
+        this.withdrawal = withdrawal;
+    }
 }
 
