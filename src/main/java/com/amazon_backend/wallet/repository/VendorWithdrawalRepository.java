@@ -52,4 +52,6 @@ public interface VendorWithdrawalRepository
     Optional<VendorWithdrawal> findByIdForUpdate(
             @Param("withdrawalId") Long withdrawalId
     );
+
+    List<VendorWithdrawal> findAllByOrderByRequestedAtDesc();
 }
