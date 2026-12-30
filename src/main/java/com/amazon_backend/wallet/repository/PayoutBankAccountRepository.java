@@ -1,4 +1,3 @@
-
 package com.amazon_backend.wallet.repository;
 import com.amazon_backend.wallet.entity.PayoutBankAccount;
 import org.springframework.data.jpa.repository.JpaRepository;

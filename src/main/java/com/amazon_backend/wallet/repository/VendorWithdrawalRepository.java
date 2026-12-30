@@ -1,11 +1,11 @@
 package com.amazon_backend.wallet.repository;
 import com.amazon_backend.wallet.entity.VendorWithdrawal;
+import com.amazon_backend.wallet.entity.WithdrawalStatus;
 import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
-import com.amazon_backend.wallet.entity.WithdrawalStatus;
 import java.util.List;
 import java.util.Optional;
 
@@ -30,6 +30,18 @@ public interface VendorWithdrawalRepository
     findByIdAndWalletStoreOwnerEmail(
             Long withdrawalId,
             String email
+    );
+
+    @Query("""
+        SELECT w
+        FROM VendorWithdrawal w
+        WHERE w.wallet.store.id = :storeId
+        AND w.wallet.store.owner.email = :email
+        ORDER BY w.requestedAt DESC
+    """)
+    List<VendorWithdrawal> findByStoreIdAndOwnerEmail(
+            @Param("storeId") Long storeId,
+            @Param("email") String email
     );
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
