@@ -1,8 +1,9 @@
 package com.amazon_backend.wallet.dto;
+
 import com.amazon_backend.wallet.entity.WithdrawalStatus;
+
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
-
 
 public class AdminWithdrawalResponse {
 
@@ -15,6 +16,9 @@ public class AdminWithdrawalResponse {
     private String reviewedBy;
     private LocalDateTime requestedAt;
     private LocalDateTime reviewedAt;
+    private String payoutReference;
+    private String processedBy;
+    private LocalDateTime processedAt;
 
     public AdminWithdrawalResponse(
             Long withdrawalId,
@@ -25,8 +29,12 @@ public class AdminWithdrawalResponse {
             String adminNote,
             String reviewedBy,
             LocalDateTime requestedAt,
-            LocalDateTime reviewedAt
+            LocalDateTime reviewedAt,
+            String payoutReference,
+            String processedBy,
+            LocalDateTime processedAt
     ) {
+
         this.withdrawalId = withdrawalId;
         this.storeId = storeId;
         this.amount = amount;
@@ -36,6 +44,9 @@ public class AdminWithdrawalResponse {
         this.reviewedBy = reviewedBy;
         this.requestedAt = requestedAt;
         this.reviewedAt = reviewedAt;
+        this.payoutReference = payoutReference;
+        this.processedBy = processedBy;
+        this.processedAt = processedAt;
     }
 
     public Long getWithdrawalId() {
@@ -72,5 +83,17 @@ public class AdminWithdrawalResponse {
 
     public LocalDateTime getReviewedAt() {
         return reviewedAt;
+    }
+
+    public String getPayoutReference() {
+        return payoutReference;
+    }
+
+    public String getProcessedBy() {
+        return processedBy;
+    }
+
+    public LocalDateTime getProcessedAt() {
+        return processedAt;
     }
 }

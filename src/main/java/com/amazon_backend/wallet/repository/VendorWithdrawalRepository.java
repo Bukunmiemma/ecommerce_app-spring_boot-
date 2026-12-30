@@ -1,4 +1,5 @@
 package com.amazon_backend.wallet.repository;
+
 import com.amazon_backend.wallet.entity.VendorWithdrawal;
 import com.amazon_backend.wallet.entity.WithdrawalStatus;
 import jakarta.persistence.LockModeType;
@@ -6,6 +7,7 @@ import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
+
 import java.util.List;
 import java.util.Optional;
 
@@ -51,6 +53,11 @@ public interface VendorWithdrawalRepository
     """)
     Optional<VendorWithdrawal> findByIdForUpdate(
             @Param("withdrawalId") Long withdrawalId
+    );
+
+    boolean existsByPayoutReferenceAndIdNot(
+            String payoutReference,
+            Long withdrawalId
     );
 
     List<VendorWithdrawal> findAllByOrderByRequestedAtDesc();

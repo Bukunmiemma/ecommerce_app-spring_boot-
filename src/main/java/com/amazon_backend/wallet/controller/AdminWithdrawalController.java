@@ -1,4 +1,5 @@
 package com.amazon_backend.wallet.controller;
+import com.amazon_backend.wallet.dto.AdminWithdrawalPayoutRequest;
 import com.amazon_backend.wallet.dto.AdminWithdrawalResponse;
 import com.amazon_backend.wallet.dto.AdminWithdrawalReviewRequest;
 import com.amazon_backend.wallet.service.AdminWithdrawalService;
@@ -86,6 +87,30 @@ public class AdminWithdrawalController {
 
         return ResponseEntity.ok(
                 withdrawalService.rejectWithdrawal(
+                        withdrawalId,
+                        userDetails.getUsername(),
+                        request
+                )
+        );
+    }
+
+    /*
+     * Confirm successful bank payout.
+     */
+    @PatchMapping("/{withdrawalId}/paid")
+    public ResponseEntity<AdminWithdrawalResponse>
+    markWithdrawalAsPaid(
+
+            @PathVariable Long withdrawalId,
+
+            @Valid @RequestBody AdminWithdrawalPayoutRequest request,
+
+            @AuthenticationPrincipal UserDetails userDetails
+
+    ) {
+
+        return ResponseEntity.ok(
+                withdrawalService.markWithdrawalAsPaid(
                         withdrawalId,
                         userDetails.getUsername(),
                         request

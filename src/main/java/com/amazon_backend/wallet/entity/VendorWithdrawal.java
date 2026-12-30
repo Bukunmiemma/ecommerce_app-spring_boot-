@@ -1,6 +1,8 @@
 package com.amazon_backend.wallet.entity;
+
 import com.amazon_backend.auth.entity.User;
 import jakarta.persistence.*;
+
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 
@@ -55,6 +57,10 @@ public class VendorWithdrawal {
     @JoinColumn(name = "reviewed_by")
     private User reviewedBy;
 
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "processed_by")
+    private User processedBy;
+
     @Column(length = 500)
     private String adminNote;
 
@@ -75,6 +81,7 @@ public class VendorWithdrawal {
 
     @PrePersist
     public void onCreate() {
+
         LocalDateTime now = LocalDateTime.now();
 
         if (requestedAt == null) {
@@ -85,7 +92,6 @@ public class VendorWithdrawal {
             updatedAt = now;
         }
     }
-    //This avoids overwriting a timestamp that may already have been supplied.
 
     @PreUpdate
     public void onUpdate() {
@@ -142,6 +148,14 @@ public class VendorWithdrawal {
 
     public void setReviewedBy(User reviewedBy) {
         this.reviewedBy = reviewedBy;
+    }
+
+    public User getProcessedBy() {
+        return processedBy;
+    }
+
+    public void setProcessedBy(User processedBy) {
+        this.processedBy = processedBy;
     }
 
     public String getAdminNote() {

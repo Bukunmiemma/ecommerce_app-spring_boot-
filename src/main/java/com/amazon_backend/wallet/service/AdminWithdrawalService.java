@@ -2,6 +2,7 @@ package com.amazon_backend.wallet.service;
 import com.amazon_backend.auth.entity.Role;
 import com.amazon_backend.auth.entity.User;
 import com.amazon_backend.auth.repository.UserRepository;
+import com.amazon_backend.wallet.dto.AdminWithdrawalPayoutRequest;
 import com.amazon_backend.wallet.dto.AdminWithdrawalResponse;
 import com.amazon_backend.wallet.dto.AdminWithdrawalReviewRequest;
 import com.amazon_backend.wallet.entity.LedgerEntryType;
@@ -298,6 +299,9 @@ public class AdminWithdrawalService {
     /*
      * Convert withdrawal entity to response DTO.
      */
+    /*
+     * Convert withdrawal entity to response DTO.
+     */
     private AdminWithdrawalResponse toResponse(
             VendorWithdrawal withdrawal
     ) {
@@ -310,6 +314,10 @@ public class AdminWithdrawalService {
                 ? withdrawal.getReviewedBy().getEmail()
                 : null;
 
+        String processedBy = withdrawal.getProcessedBy() != null
+                ? withdrawal.getProcessedBy().getEmail()
+                : null;
+
         return new AdminWithdrawalResponse(
                 withdrawal.getId(),
                 storeId,
@@ -319,8 +327,100 @@ public class AdminWithdrawalService {
                 withdrawal.getAdminNote(),
                 reviewedBy,
                 withdrawal.getRequestedAt(),
-                withdrawal.getReviewedAt()
+                withdrawal.getReviewedAt(),
+                withdrawal.getPayoutReference(),
+                processedBy,
+                withdrawal.getProcessedAt()
         );
+    }
+    /*
+     * Confirm an already completed external bank payout.
+     *
+     * This method does not deduct wallet funds again.
+     * Funds were already reserved when withdrawal was requested.
+     */
+    @Transactional
+    public AdminWithdrawalResponse markWithdrawalAsPaid(
+            Long withdrawalId,
+            String adminEmail,
+            AdminWithdrawalPayoutRequest request
+    ) {
+
+        User admin = getAdmin(adminEmail);
+
+        VendorWithdrawal withdrawal = withdrawalRepository
+                .findByIdForUpdate(withdrawalId)
+                .orElseThrow(() ->
+                        new ResponseStatusException(
+                                HttpStatus.NOT_FOUND,
+                                "Withdrawal request not found"
+                        )
+                );
+
+        String payoutReference =
+                request.getPayoutReference().trim();
+
+        /*
+         * Make an identical retry safe.
+         */
+        if (withdrawal.getStatus() == WithdrawalStatus.PAID) {
+
+            if (payoutReference.equals(
+                    withdrawal.getPayoutReference()
+            )) {
+                return toResponse(withdrawal);
+            }
+
+            throw new ResponseStatusException(
+                    HttpStatus.CONFLICT,
+                    "Withdrawal has already been paid using another payout reference"
+            );
+        }
+
+        /*
+         * Only approved withdrawals can be paid.
+         */
+        if (withdrawal.getStatus() != WithdrawalStatus.APPROVED) {
+
+            throw new ResponseStatusException(
+                    HttpStatus.CONFLICT,
+                    "Only approved withdrawals can be marked as paid"
+            );
+        }
+
+        /*
+         * Prevent reuse of payout references.
+         */
+        if (withdrawalRepository
+                .existsByPayoutReferenceAndIdNot(
+                        payoutReference,
+                        withdrawalId
+                )) {
+
+            throw new ResponseStatusException(
+                    HttpStatus.CONFLICT,
+                    "This payout reference has already been used"
+            );
+        }
+
+        /*
+         * Record payout information.
+         */
+        withdrawal.setPayoutReference(payoutReference);
+
+        withdrawal.setProcessedBy(admin);
+
+        withdrawal.setProcessedAt(
+                LocalDateTime.now()
+        );
+
+        withdrawal.setStatus(
+                WithdrawalStatus.PAID
+        );
+
+        withdrawalRepository.save(withdrawal);
+
+        return toResponse(withdrawal);
     }
 }
 
