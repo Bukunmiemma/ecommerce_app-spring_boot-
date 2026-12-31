@@ -3,7 +3,9 @@ import com.amazon_backend.store.entity.Store;
 import com.amazon_backend.store.repositories.StoreRepository;
 import com.amazon_backend.wallet.dto.*;
 import com.amazon_backend.wallet.entity.PayoutBankAccount;
+import com.amazon_backend.wallet.entity.WithdrawalStatus;
 import com.amazon_backend.wallet.repository.PayoutBankAccountRepository;
+import com.amazon_backend.wallet.repository.VendorWithdrawalRepository;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -17,15 +19,18 @@ public class VendorPayoutAccountService {
     private final StoreRepository storeRepository;
     private final PayoutBankAccountRepository payoutRepository;
     private final PaystackPayoutService paystackPayoutService;
+    private final VendorWithdrawalRepository withdrawalRepository;
 
     public VendorPayoutAccountService(
             StoreRepository storeRepository,
             PayoutBankAccountRepository payoutRepository,
-            PaystackPayoutService paystackPayoutService
+            PaystackPayoutService paystackPayoutService,
+            VendorWithdrawalRepository withdrawalRepository
     ) {
         this.storeRepository = storeRepository;
         this.payoutRepository = payoutRepository;
         this.paystackPayoutService = paystackPayoutService;
+        this.withdrawalRepository = withdrawalRepository;
     }
 
     public List<PayoutBankResponse> getBanks(
@@ -117,8 +122,34 @@ public class VendorPayoutAccountService {
                 );
 
         PayoutBankAccount payoutAccount =
-                payoutRepository.findByStoreId(storeId)
-                        .orElseGet(PayoutBankAccount::new);
+                payoutRepository.findByStoreIdForUpdate(storeId)
+                        .orElse(null);
+
+        if (payoutAccount != null) {
+
+            boolean hasUnresolvedWithdrawals =
+                    withdrawalRepository
+                            .existsByWalletStoreIdAndStatusIn(
+                                    storeId,
+                                    List.of(
+                                            WithdrawalStatus.PENDING,
+                                            WithdrawalStatus.APPROVED,
+                                            WithdrawalStatus.PROCESSING,
+                                            WithdrawalStatus.FAILED
+                                    )
+                            );
+
+            if (hasUnresolvedWithdrawals) {
+
+                throw new ResponseStatusException(
+                        HttpStatus.CONFLICT,
+                        "Your payout account cannot be changed while you have unresolved withdrawals"
+                );
+            }
+
+        } else {
+            payoutAccount = new PayoutBankAccount();
+        }
 
         payoutAccount.setStore(store);
         payoutAccount.setBankCode(bank.code);

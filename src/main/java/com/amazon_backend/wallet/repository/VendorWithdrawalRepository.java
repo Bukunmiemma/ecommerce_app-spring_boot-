@@ -93,4 +93,9 @@ public interface VendorWithdrawalRepository
             @Param("excludedStatuses")
             List<WithdrawalStatus> excludedStatuses
     );
+
+    boolean existsByWalletStoreIdAndStatusIn(
+            Long storeId,
+            List<WithdrawalStatus> statuses
+    );
 }

@@ -66,7 +66,7 @@ public class VendorWithdrawalService {
          * before the vendor can request withdrawal.
          */
         PayoutBankAccount payoutAccount = payoutAccountRepository
-                .findByStoreId(storeId)
+                .findByStoreIdForUpdate(storeId)
                 .orElseThrow(() ->
                         new ResponseStatusException(
                                 HttpStatus.CONFLICT,
